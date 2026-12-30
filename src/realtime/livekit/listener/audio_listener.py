@@ -1,4 +1,5 @@
 import asyncio
+import math
 import time
 from typing import Optional
 
@@ -15,6 +16,7 @@ from config.settings import (
     BARGEIN_MIN_SPEECH_DURATION,
     BARGEIN_START_MIN_DURATION,
     BARGEIN_START_MIN_INTERVAL,
+    VAD_ACTIVATION_THRESHOLD,
     VAD_FORCE_CPU,
     VAD_MIN_SILENCE_DURATION,
     VAD_MIN_SPEECH_DURATION,
@@ -50,6 +52,10 @@ class AudioListener:
         self._min_speech_duration = BARGEIN_MIN_SPEECH_DURATION
         self._running = False
         self.speech_started_event = asyncio.Event()
+        self._telemetry_last_log = 0.0
+        self._telemetry_peak = 0
+        self._telemetry_sq_sum = 0.0
+        self._telemetry_samples = 0
 
     async def start(self):
         if self._running:
@@ -64,10 +70,16 @@ class AudioListener:
             min_speech_duration=VAD_MIN_SPEECH_DURATION,
             min_silence_duration=VAD_MIN_SILENCE_DURATION,
             prefix_padding_duration=VAD_PREFIX_PADDING_DURATION,
+            activation_threshold=VAD_ACTIVATION_THRESHOLD,
         )
         self._vad_stream = self._vad.stream()
+        self._telemetry_last_log = time.monotonic()
 
-        logger.info("AudioListener started | participant=%s", self._participant.identity)
+        logger.info(
+            "AudioListener started | participant=%s | vad_activation_threshold=%.2f",
+            self._participant.identity,
+            VAD_ACTIVATION_THRESHOLD,
+        )
 
         for pub in self._participant.track_publications.values():
             if pub.kind == rtc.TrackKind.KIND_AUDIO:
@@ -129,6 +141,33 @@ class AudioListener:
                 pcm = pcm.reshape(-1, frame.num_channels)[:, 0].copy()
             if frame.sample_rate != VAD_SAMPLE_RATE:
                 pcm = self._resample_to_16k(pcm, frame.sample_rate)
+
+            if pcm.size > 0:
+                frame_peak = int(np.max(np.abs(pcm.astype(np.int32))))
+                if frame_peak > self._telemetry_peak:
+                    self._telemetry_peak = frame_peak
+                pcm_f = pcm.astype(np.float64) / 32768.0
+                self._telemetry_sq_sum += float(np.dot(pcm_f, pcm_f))
+                self._telemetry_samples += pcm.size
+
+                now = time.monotonic()
+                if now - self._telemetry_last_log >= 2.0:
+                    rms = (
+                        math.sqrt(self._telemetry_sq_sum / self._telemetry_samples)
+                        if self._telemetry_samples > 0
+                        else 0.0
+                    )
+                    rms_dbfs = 20.0 * math.log10(rms) if rms > 1e-9 else -96.0
+                    logger.info(
+                        "Audio level | participant=%s | peak=%d | rms_dbfs=%.1f",
+                        self._participant.identity,
+                        self._telemetry_peak,
+                        rms_dbfs,
+                    )
+                    self._telemetry_last_log = now
+                    self._telemetry_peak = 0
+                    self._telemetry_sq_sum = 0.0
+                    self._telemetry_samples = 0
 
             vad_frame = rtc.AudioFrame(
                 data=pcm.tobytes(),
