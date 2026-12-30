@@ -58,6 +58,38 @@ class CallOrchestrator:
             return True
         return normalized in self._ignored_phrases
 
+    async def _rollback_failed_transfer(
+        self,
+        *,
+        agent_id: str,
+        extension: str,
+        room_name: str,
+        ai_agent: AIAgent,
+        conversation_logger: ConversationLogger,
+        acd_client: httpx.AsyncClient,
+        reason: str,
+    ) -> None:
+        logger.warning(
+            "Rolling back failed transfer | reason=%s | agentId=%s | "
+            "extension=%s | room=%s",
+            reason, agent_id, extension, room_name,
+        )
+        try:
+            await notify_agent_state(
+                state="DROPPED",
+                agent_id=agent_id,
+                extension=extension,
+                session_id=room_name,
+                dialog_id=room_name,
+                client=acd_client,
+            )
+        except Exception:
+            logger.exception(
+                "Failed to notify DROPPED state during transfer rollback"
+            )
+        conversation_logger.set_transfer_requested(False)
+        ai_agent.enable()
+
     async def handle_call(self, ctx: JobContext):
         logger.info("Handling call | room=%s", ctx.room.name)
 
@@ -318,10 +350,13 @@ class CallOrchestrator:
 
         async def _do_transfer(agent_info: dict) -> bool:
             assigned_extension = agent_info["extension"]
+            assigned_agent_id = str(
+                agent_info.get("agentId") or assigned_extension
+            )
             logger.info(
                 "Transferring to agent | agentId=%s | extension=%s | "
                 "team=%s | sessionId=%s",
-                agent_info.get("agentId"), assigned_extension,
+                assigned_agent_id, assigned_extension,
                 agent_info.get("teamName"), agent_info.get("sessionId"),
             )
             conversation_logger.set_transfer_extension(assigned_extension)
@@ -337,10 +372,19 @@ class CallOrchestrator:
             )
             ai_agent.disable()
             result = await transfer_handler.transfer_to_agent_with_monitoring()
-            if not result["success"]:
+            if not result.get("success"):
                 logger.error(
                     "Transfer failed | extension=%s | message=%s",
                     assigned_extension, result.get("message"),
+                )
+                await self._rollback_failed_transfer(
+                    agent_id=assigned_agent_id,
+                    extension=assigned_extension,
+                    room_name=ctx.room.name,
+                    ai_agent=ai_agent,
+                    conversation_logger=conversation_logger,
+                    acd_client=acd_client,
+                    reason="sip_transfer_failed",
                 )
                 return False
 
@@ -356,7 +400,17 @@ class CallOrchestrator:
                     break
             if not agent_participant:
                 logger.warning(
-                    "Agent participant not found; keeping customer listener"
+                    "Agent participant not found; rolling back transfer "
+                    "and keeping customer listener"
+                )
+                await self._rollback_failed_transfer(
+                    agent_id=assigned_agent_id,
+                    extension=assigned_extension,
+                    room_name=ctx.room.name,
+                    ai_agent=ai_agent,
+                    conversation_logger=conversation_logger,
+                    acd_client=acd_client,
+                    reason="agent_participant_not_found",
                 )
                 return False
 

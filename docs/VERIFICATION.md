@@ -64,3 +64,17 @@ Measured from anonymized Dec 30 baseline conversation logs:
   - Verified `_notify_dropped()` now sends `session_id=transfer_handler.ctx.room.name` and `dialog_id=transfer_handler.ctx.room.name`, matching `TALKING`.
 - **Sentiment Contention Eliminated**:
   - Confirmed `SENTIMENT_ENABLED=false` in runtime `src/.env` and `_sentiment_loop()` is skipped when disabled.
+
+---
+
+## 5. Live Multi-Turn & Transfer Test (`2026-12-30 16:56–16:58`, Room `ava-call_<ext>_27FbLB9NGQhb`)
+
+- **Post-Fix AI Turn Latency**: **`2.26s`** (`09:56:54.967` `"Halo?"` → `09:56:57.228` AI first PCM chunk), down from **3.1–8.9s** (normal) and **10.5–15.1s** (post-transfer spike) pre-fix.
+- **Audio & VAD (`VAD_ACTIVATION_THRESHOLD=0.3`)**: Clean speech capture (`peak=19482–25144`, `rms_dbfs=-16 to -33 dBFS`) with 2s audio telemetry active.
+- **Non-Blocking Outgoing Webhook (`n8n8.collab-bap-int.org`)**: `Webhook sent` succeeded on every turn without blocking audio.
+- **ACD Allocation & Chatwoot**: `request_next_agent()` succeeded via `jabberc.collab-bap-int.org`, allocated agent `4032` (`team=Team_Outbound`), and Chatwoot created a new case.
+- **CUCM Outbound SIP Finding (`SIP 404: Not Found`)**:
+  - `livekit-sip` sent outbound `INVITE` via `ST_BoWTpndaWTSR` (`11002` → `4032@172.28.70.130`), and CUCM returned `SIP 404: Not Found` in 13 ms (requires verifying `4032` SIP registration on CUCM and/or LiveKit SIP trunk Inbound CSS).
+- **Transfer Rollback Fix (`Step 3.5`)**:
+  - Added `_rollback_failed_transfer()` in `CallOrchestrator`: when SIP transfer fails or `agent_participant` is not present in the room, the worker now notifies ACD `state="DROPPED"` with `ctx.room.name` (releasing `RESERVED`), re-enables `ai_agent.enable()`, and resets `transfer_triggered = False` + `set_transfer_requested(False)` so the AI resumes answering and transfer can be retried.
+
