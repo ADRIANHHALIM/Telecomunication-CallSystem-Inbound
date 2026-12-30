@@ -640,7 +640,7 @@ class CallOrchestrator:
             )
 
             try:
-                await ai_agent.close()
+                await ai_agent.aclose()
             except Exception:
                 logger.exception("Failed to close AIAgent")
             try:

@@ -110,6 +110,8 @@ SIP_DIALTONE = _bool("SIP_DIALTONE", False)
 OLLAMA_BASE_URL = _str("OLLAMA_BASE_URL", "http://10.10.10.84:11434")
 OLLAMA_MODEL = _str("OLLAMA_MODEL", "gemma4:e4b")
 OLLAMA_TIMEOUT = _float("OLLAMA_TIMEOUT", 60.0)
+OLLAMA_THINK = _bool("OLLAMA_THINK", False)
+OLLAMA_NUM_PREDICT = _int("OLLAMA_NUM_PREDICT", 120)
 
 # ============================================================
 # TTS

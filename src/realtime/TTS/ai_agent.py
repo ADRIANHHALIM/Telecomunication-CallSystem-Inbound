@@ -5,6 +5,8 @@ from typing import Optional
 from config.settings import (
     OLLAMA_BASE_URL,
     OLLAMA_MODEL,
+    OLLAMA_NUM_PREDICT,
+    OLLAMA_THINK,
     OLLAMA_TIMEOUT,
     PIPER_LENGTH_SCALE,
     PROMPTS_DIR,
@@ -93,6 +95,7 @@ class AIAgent:
         self._caller_extension = caller_extension
         self._system_prompt = load_system_prompt(caller_extension)
         self._enabled = True
+        self._http_client = None
         self._conversation_history: list[dict] = [
             {"role": "system", "content": self._system_prompt},
         ]
@@ -120,7 +123,28 @@ class AIAgent:
             self._enabled = True
             logger.info("AIAgent enabled")
 
-    async def close(self):
+    async def _get_http_client(self):
+        if self._http_client is None:
+            import httpx
+
+            self._http_client = httpx.AsyncClient(
+                timeout=OLLAMA_TIMEOUT,
+                limits=httpx.Limits(
+                    max_keepalive_connections=5,
+                    max_connections=10,
+                ),
+            )
+        return self._http_client
+
+    async def aclose(self):
+        if self._http_client is not None:
+            try:
+                await self._http_client.aclose()
+            except Exception:
+                logger.exception("Failed to close Ollama HTTP client")
+            finally:
+                self._http_client = None
+
         close_fn = getattr(self._tts, "close", None)
         if close_fn is not None:
             try:
@@ -129,6 +153,9 @@ class AIAgent:
                     await result
             except Exception:
                 logger.exception("Failed to close TTS engine")
+
+    async def close(self):
+        await self.aclose()
 
     async def _synthesize(self, text: str) -> bytes:
         if self._tts_engine == "chatterbox":
@@ -156,14 +183,18 @@ class AIAgent:
         payload = {
             "model": self._ollama_model,
             "stream": False,
+            "think": OLLAMA_THINK,
             "messages": self._conversation_history,
+            "options": {
+                "num_predict": OLLAMA_NUM_PREDICT,
+            },
         }
 
         try:
-            async with httpx.AsyncClient(timeout=OLLAMA_TIMEOUT) as client:
-                resp = await client.post(url, json=payload)
-                resp.raise_for_status()
-                data = resp.json()
+            client = await self._get_http_client()
+            resp = await client.post(url, json=payload)
+            resp.raise_for_status()
+            data = resp.json()
 
             answer = data.get("message", {}).get("content", "").strip()
             if answer:
