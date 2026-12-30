@@ -176,6 +176,7 @@ AUDIO_INPUT_CHANNELS = _int("AUDIO_INPUT_CHANNELS", 2)
 # ============================================================
 # WEBHOOK (outgoing — sentiment analysis)
 # ============================================================
+WEBHOOK_ENABLED = _bool("WEBHOOK_ENABLED", True)
 WEBHOOK_URL = _str(
     "WEBHOOK_URL",
     "https://n8n8.collab-bap-int.org/webhook/sentiment-analysis-idevo",

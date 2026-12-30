@@ -1,12 +1,18 @@
 import json
 import threading
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
 
 import requests
 
-from config.settings import WEBHOOK_LOG_DIR, WEBHOOK_TIMEOUT, WEBHOOK_URL
+from config.settings import (
+    WEBHOOK_ENABLED,
+    WEBHOOK_LOG_DIR,
+    WEBHOOK_TIMEOUT,
+    WEBHOOK_URL,
+)
 from observability.logging import get_logger
 
 logger = get_logger(__name__)
@@ -14,6 +20,11 @@ logger = get_logger(__name__)
 AGENT_AI = "Agent AI"
 AGENT_HUMAN = "Agent Human"
 SPEAKER_NASABAH = "nasabah"
+
+_WEBHOOK_EXECUTOR = ThreadPoolExecutor(
+    max_workers=2,
+    thread_name_prefix="webhook-notifier",
+)
 
 
 class WebhookNotifier:
@@ -26,14 +37,16 @@ class WebhookNotifier:
         url: str = WEBHOOK_URL,
         output_dir: Path = WEBHOOK_LOG_DIR,
         timeout: float = WEBHOOK_TIMEOUT,
+        enabled: bool = WEBHOOK_ENABLED,
     ):
         self._room_id = room_id or str(uuid.uuid4())
         self._session_id = session_id or self._room_id
         self._phone_number = phone_number
         self._extension = extension
-        self._url = url
+        self._url = (url or "").strip()
         self._output_dir = Path(output_dir)
         self._timeout = timeout
+        self._enabled = bool(enabled)
 
         self._deliveries: list[dict] = []
         self._lock = threading.Lock()
@@ -63,17 +76,29 @@ class WebhookNotifier:
         return ""
 
     def _send(self, text: str, speaker: str) -> None:
+        if not self._enabled or not self._url:
+            return
+
         text = (text or "").strip()
         if not text:
             return
 
+        try:
+            _WEBHOOK_EXECUTOR.submit(self._send_worker, text, speaker)
+        except Exception as exc:
+            logger.warning(
+                "Webhook submit failed | session_id=%s | speaker=%s | error=%s",
+                self._extract_short_session_id(), speaker, exc,
+            )
+
+    def _send_worker(self, text: str, speaker: str) -> None:
         payload = {
             "session_id": self._extract_short_session_id(),
             "text": text,
             "phone_number": self._extract_phone_number(),
             "agent_name": speaker,
             "extension": self._extension,
-            "date_time" : datetime.now(timezone.utc).isoformat(),
+            "date_time": datetime.now(timezone.utc).isoformat(),
         }
 
         entry = {
@@ -121,7 +146,10 @@ class WebhookNotifier:
         except Exception as exc:
             entry["status"] = "failed"
             entry["error"] = str(exc)
-            logger.exception("Webhook request failed")
+            logger.warning(
+                "Webhook request failed | session_id=%s | speaker=%s | error=%s",
+                payload["session_id"], speaker, exc,
+            )
 
         with self._lock:
             self._deliveries.append(entry)
