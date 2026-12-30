@@ -17,6 +17,7 @@ from config.settings import (
     REDIS_HOST,
     REDIS_PASSWORD,
     REDIS_PORT,
+    SENTIMENT_ENABLED,
     SIP_CUCM_IP,
     SIP_DIALTONE,
     SIP_TRUNK_ID,
@@ -254,6 +255,8 @@ class CallOrchestrator:
                     pass
 
         async def _sentiment_loop() -> None:
+            if not SENTIMENT_ENABLED:
+                return
             start = time.monotonic()
             last_count = 0
             while webhook_active:
@@ -284,9 +287,13 @@ class CallOrchestrator:
             agent_ready_event.clear()
             webhook_timeout_event.clear()
             webhook_task = asyncio.create_task(_webhook_listener())
-            sentiment_task = asyncio.create_task(_sentiment_loop())
+            if SENTIMENT_ENABLED:
+                sentiment_task = asyncio.create_task(_sentiment_loop())
+            else:
+                sentiment_task = None
             logger.info(
-                "Webhook listener started | interval sentiment=1.0s | timeout=%.0fs",
+                "Webhook listener started | sentiment=%s | timeout=%.0fs",
+                "enabled (1.0s)" if SENTIMENT_ENABLED else "disabled",
                 POLLING_TIMEOUT_SECONDS,
             )
 
