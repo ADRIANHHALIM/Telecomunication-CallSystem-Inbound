@@ -519,10 +519,31 @@ class CallOrchestrator:
                         client=acd_client,
                     )
 
-                    if not agent_info:
+                    if agent_info is None:
                         logger.warning(
-                            "No agent available; playing agent_busy.wav "
-                            "and starting webhook listener | room=%s",
+                            "ACD next-agent failed (network/DNS/HTTP error); "
+                            "resetting transfer_triggered to allow retry | room=%s",
+                            ctx.room.name,
+                        )
+                        transfer_triggered = False
+                        conversation_logger.set_transfer_requested(False)
+
+                        if AGENT_BUSY_PATH.exists():
+                            try:
+                                listener.speech_started_event.clear()
+                                await output.play_wav(str(AGENT_BUSY_PATH))
+                            except Exception:
+                                logger.exception("Failed to play agent_busy.wav")
+                        continue
+
+                    if not agent_info.get("available"):
+                        queued = bool(agent_info.get("queued", True))
+                        logger.warning(
+                            "No agent available | queued=%s | position=%s | "
+                            "reason=%s | room=%s",
+                            queued,
+                            agent_info.get("position"),
+                            agent_info.get("reason"),
                             ctx.room.name,
                         )
                         conversation_logger.set_transfer_requested(False)
@@ -539,7 +560,10 @@ class CallOrchestrator:
                                 AGENT_BUSY_PATH,
                             )
 
-                        await _start_webhook()
+                        if queued:
+                            await _start_webhook()
+                        else:
+                            transfer_triggered = False
                         continue
 
                     ok = await _do_transfer(agent_info)
@@ -698,16 +722,20 @@ class CallOrchestrator:
                 webhook_notifier.send_human_agent(text)
 
         async def _notify_dropped(reason: str) -> None:
+            room_name = transfer_handler.ctx.room.name
             try:
                 await notify_agent_state(
                     state="DROPPED",
                     agent_id=assigned_agent_id,
                     extension=assigned_extension,
-                    session_id=customer_identity,
-                    dialog_id=customer_identity,
+                    session_id=room_name,
+                    dialog_id=room_name,
                     client=acd_client,
                 )
-                logger.info("Notified DROPPED | reason=%s", reason)
+                logger.info(
+                    "Notified DROPPED | reason=%s | room=%s",
+                    reason, room_name,
+                )
             except Exception:
                 logger.exception("Failed to notify DROPPED state")
 

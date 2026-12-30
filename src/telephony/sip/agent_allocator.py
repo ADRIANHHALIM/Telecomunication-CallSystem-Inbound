@@ -210,16 +210,23 @@ async def request_next_agent(
         return None
 
     if not data.get("available"):
+        queued = bool(data.get("queued", True))
         logger.info(
             "No agent available | room=%s | priority=%s | queued=%s | "
             "position=%s | reason=%s",
             room_name,
             effective_priority,
-            data.get("queued"),
+            queued,
             data.get("position"),
             data.get("reason"),
         )
-        return None
+        return {
+            "available": False,
+            "queued": queued,
+            "position": data.get("position"),
+            "reason": data.get("reason"),
+            "sessionId": data.get("sessionId"),
+        }
 
     extension = data.get("extension")
     if not extension:
