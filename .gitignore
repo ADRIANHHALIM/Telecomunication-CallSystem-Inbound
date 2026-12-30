@@ -1,0 +1,46 @@
+# Python environments & bytecode
+venv/
+.venv/
+__pycache__/
+*.py[cod]
+
+# Environment & secrets (keep sanitized templates)
+.env
+.env.*
+src/.env
+src/.env.*
+!.env.example
+!src/.env.example
+
+# Models, backups, runtime data & logs
+model/
+src/model/
+backup/
+src/resources/data/
+*.log
+*.jsonl
+
+# Audio files
+*.wav
+*.mp3
+*.pcm
+
+# Manual backup / snapshot copies
+*.backup
+*.bak
+*.bka
+*.old
+*29102026*
+*27102026*
+*_dengan_tts_agent_sudah_tersedia
+*_tanpa_tts_agent_sudah_tersedia
+*.with_release
+*.with.releasecti
+*.numpredirect
+*_cara_per1_*
+* copy.py
+*.tidakrekomen
+
+# IDE & OS
+.vscode/
+.DS_Store
