@@ -97,26 +97,34 @@ tmux capture-pane -t livekit:redis -p -S -100
 
 ## 4. DNS, `/etc/hosts`, and Gateway Requirements
 
-### Internal Domains (`*.collab-bap-int.org`)
+### Internal Domains (`*.collab-bap-int.org`) & Split-Horizon DNS Root Cause
 
-Both Cisco ACD (`jabberc.collab-bap-int.org`) and n8n (`n8n8.collab-bap-int.org`) must resolve cleanly on CT 5526. If DNS resolution fails (`Errno -2` / `curl (6) Could not resolve host`):
-1. `WebhookNotifier` (`requests.post` to n8n) blocks or fails on every turn.
-2. `request_next_agent` (`httpx.AsyncClient` to Cisco ACD) fails, breaking human-agent transfer.
+Both Cisco ACD (`jabberc.collab-bap-int.org`) and n8n (`n8n8.collab-bap-int.org`) must resolve cleanly on CT 5526.
+
+**Confirmed Root Cause (Split-Horizon DNS):**
+- CT 5526's default gateway (`10.10.10.2`) **already has full internet access**.
+- However, `/etc/resolv.conf` lists internal DNS `nameserver 10.10.10.25` **before** `1.1.1.1` and `8.8.8.8`.
+- `10.10.10.25` returns a definitive `rcode=3` (`NXDOMAIN`) for `jabberc.collab-bap-int.org` and `n8n8.collab-bap-int.org`. Because `NXDOMAIN` is an authoritative negative answer (not a timeout), glibc stops immediately and never falls back to `1.1.1.1` (which resolves both to Cloudflare edge `104.21.16.1` / `104.21.32.1`).
+
+**Applied Workaround (`/etc/hosts` on CT 5526):**
+Keep `10.10.10.25` in `/etc/resolv.conf` (for internal `collab.bap.int` hosts) and pin the Cloudflare edge IP in `/etc/hosts`:
+
+```text
+# Cloudflare edge for collab-bap-int.org (10.10.10.25 returns NXDOMAIN)
+104.21.16.1 jabberc.collab-bap-int.org n8n8.collab-bap-int.org
+```
+
+*(Long-term alternative: add A/CNAME records for `*.collab-bap-int.org` on `10.10.10.25`, or reorder `1.1.1.1` above `10.10.10.25` in Proxmox CT 5526 → DNS if internal `collab.bap.int` lookups are not required.)*
 
 **Verification on CT 5526:**
 
 ```bash
-getent hosts jabberc.collab-bap-int.org n8n8.collab-bap-int.org
+getent ahostsv4 jabberc.collab-bap-int.org n8n8.collab-bap-int.org
 curl -Ik --max-time 5 https://jabberc.collab-bap-int.org/
 curl -Ik --max-time 5 https://n8n8.collab-bap-int.org/
 ```
 
-**Fallback Resolution (if internal DNS does not return records):**
-1. Resolve the internal IPv4 addresses from a host with working internal DNS (e.g., `chatwoot-CE4` / `10.10.10.91` or `Dashboard-Bap` / `10.10.10.100`):
-   ```bash
-   getent ahostsv4 jabberc.collab-bap-int.org n8n8.collab-bap-int.org
-   ```
-2. Add the resolved IP mappings to `/etc/hosts` on CT 5526 and re-run `curl -Ik --max-time 5` until HTTP/HTTPS headers are returned (not error `(6) Could not resolve host`).
+Expected: `getent` returns `104.21.16.1` and `curl -Ik` returns HTTP/2 headers (`403` on root `/` of `jabberc`, `200` on `n8n8`) rather than error `(6) Could not resolve host`.
 
 ### Gateway & ICMP Redirect Note (`10.10.10.2`)
 
