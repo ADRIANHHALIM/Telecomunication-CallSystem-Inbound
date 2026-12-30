@@ -493,7 +493,7 @@ class CallOrchestrator:
                 logger.info("CUSTOMER TRANSCRIPTION: %s", transcription)
 
                 if self._is_ignored_speech(transcription):
-                    logger.debug(
+                    logger.info(
                         "Ignored speech (main loop) | text=%s", transcription
                     )
                     continue

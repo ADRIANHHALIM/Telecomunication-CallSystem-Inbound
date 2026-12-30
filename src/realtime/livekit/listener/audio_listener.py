@@ -195,8 +195,8 @@ class AudioListener:
 
                     if event.speech_duration < self._min_speech_duration:
                         logger.info(
-                            "VAD END_OF_SPEECH ignored as too short | speech_duration=%.3f | frames=%d",
-                            event.speech_duration, len(event.frames),
+                            "VAD END_OF_SPEECH ignored as too short | speech_duration=%.3f | threshold=%.3f | frames=%d",
+                            event.speech_duration, self._min_speech_duration, len(event.frames),
                         )
                         continue
 
