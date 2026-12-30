@@ -1,0 +1,22 @@
+=============WEBHOOK==================
+MENYALAKAN WEBHOOK
+cd /opt/livekit-DN/telp_experimental/src
+python webhook_receiver.py
+
+MENGECHEK WEBOOH AKTIF ATAU TIDAK
+curl -s http://10.10.10.83:8082/health
+
+STATUSNYA HARUS SEPERTI INI
+{"status":"ok","timestamp":"2026-10-28T04:07:08.008680+00:00","auth_enabled":false,"redis_connected":true}(venv) root@LiveKitSIP:/opt/livekit-DN/telp_experimental#
+
+============REDIST============
+redis-cli PSUBSCRIBE "*"
+
+
+
+Quick check — semua sekaligus
+
+echo "=== Redis ===" && redis-cli ping
+echo "=== Webhook Receiver ===" && curl -s http://10.10.10.83:8082/health
+echo "=== Worker ===" && (ps aux | grep "main.py start" | grep -v grep | head -1 || echo "NOT RUNNING")
+echo "=== Screen ===" && screen -ls | grep -E "webhook|Detached" || echo "no screen"

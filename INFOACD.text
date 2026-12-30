@@ -1,0 +1,284 @@
+================================================================================
+DOKUMENTASI LENGKAP API - ACD HTTP SERVER (CTI CONNECTOR)
+Base URL: https://jabberc.collab-bap-int.org/cticonnacd/acd/acd
+Format: JSON
+================================================================================
+
+--------------------------------------------------------------------------------
+1. GET /health
+   Fungsi: Cek status server (Health Check).
+--------------------------------------------------------------------------------
+Request:
+curl -X GET "https://jabberc.collab-bap-int.org/cticonnacd/acd/acd/health"
+
+Response (200 OK):
+{
+  "status": "ok",
+  "time": "2026-10-20T04:19:43.7023439Z",
+  "version": "1.0.1"
+}
+
+--------------------------------------------------------------------------------
+2. GET /agents
+   Fungsi: Mendapatkan daftar semua agent beserta statusnya (READY, NOT_READY, 
+           TALKING, RESERVED, WRAP_UP, LOGOUT, OUT_OF_SERVICE).
+--------------------------------------------------------------------------------
+Request:
+curl -X GET "https://jabberc.collab-bap-int.org/cticonnacd/acd/acd/agents"
+
+Response (200 OK):
+{
+  "count": 2,
+  "agents": [
+    {
+      "agentId": "4032",
+      "extension": "4032",
+      "teamName": "Team_Outbound",
+      "state": "READY",
+      "readyAt": "2026-10-20T04:00:00Z",
+      "idleSeconds": 45.2,
+      "wrapUpAt": null,
+      "wrapUpRemainingSeconds": 0,
+      "lastUpdated": "2026-10-20T04:19:43Z"
+    },
+    {
+      "agentId": "1000",
+      "extension": "--",
+      "teamName": "Team_Development",
+      "state": "LOGOUT",
+      "readyAt": null,
+      "idleSeconds": 0,
+      "wrapUpAt": null,
+      "wrapUpRemainingSeconds": 0,
+      "lastUpdated": "2026-10-20T04:19:43Z"
+    }
+  ]
+}
+
+--------------------------------------------------------------------------------
+3. GET /teams
+   Fungsi: Mendapatkan ringkasan jumlah agent per tim.
+--------------------------------------------------------------------------------
+Request:
+curl -X GET "https://jabberc.collab-bap-int.org/cticonnacd/acd/acd/teams"
+
+Response (200 OK):
+{
+  "count": 2,
+  "totalAgents": 110,
+  "totalReady": 1,
+  "teams": [
+    {
+      "teamName": "Team_Development",
+      "total": 4,
+      "ready": 0,
+      "notReady": 3,
+      "talking": 0,
+      "reserved": 0,
+      "wrapUp": 0,
+      "logout": 1
+    },
+    {
+      "teamName": "Team_Outbound",
+      "total": 5,
+      "ready": 1,
+      "notReady": 4,
+      "talking": 0,
+      "reserved": 0,
+      "wrapUp": 0,
+      "logout": 0
+    }
+  ]
+}
+
+--------------------------------------------------------------------------------
+4. GET /sessions
+   Fungsi: Mendapatkan daftar panggilan yang sedang aktif (RESERVED/TALKING).
+--------------------------------------------------------------------------------
+Request:
+curl -X GET "https://jabberc.collab-bap-int.org/cticonnacd/acd/acd/sessions"
+
+Response (200 OK):
+{
+  "count": 1,
+  "sessions": [
+    {
+      "sessionId": "RM_livekit_1699999999",
+      "roomSid": "RM_livekit_1699999999",
+      "callerIdentity": "+6281234567890",
+      "agentId": "4032",
+      "extension": "4032",
+      "state": "TALKING",
+      "dialogId": "dialog-001",
+      "assignedAt": "2026-10-20T04:00:00Z",
+      "lastUpdated": "2026-10-20T04:00:05Z"
+    }
+  ]
+}
+
+--------------------------------------------------------------------------------
+5. POST /next-agent
+   Fungsi: Meminta agent yang tersedia (LAA) untuk menerima panggilan. 
+           Digunakan oleh LiveKit/Asterisk.
+--------------------------------------------------------------------------------
+Request:
+curl -X POST "https://jabberc.collab-bap-int.org/cticonnacd/acd/acd/next-agent" \
+-H "Content-Type: application/json" \
+-d '{
+  "roomName": "RM_livekit_001",
+  "roomSid": "RM_livekit_001",
+  "callerIdentity": "+6281234567890",
+  "callId": "call-001",
+  "teamName": "Team_Outbound",
+  "callVariable1": "+6281234567890",
+  "callVariable2": "Jakarta",
+  "callVariable3": "John Doe",
+  "callVariable4": "VIP"
+}'
+
+Response (200 OK - Agent Ditemukan):
+{
+  "available": true,
+  "agentId": "4032",
+  "teamName": "Team_Outbound",
+  "extension": "4032",
+  "sessionId": "RM_livekit_001",
+  "roomSid": "RM_livekit_001",
+  "idleSeconds": 45.2,
+  "assignedAt": "2026-10-20T04:00:00Z",
+  "callVariable1": "+6281234567890",
+  "callVariable2": "Jakarta",
+  "callVariable3": "John Doe",
+  "callVariable4": "VIP",
+  "callVariable5": "",
+  "callVariable6": "",
+  "callVariable7": "",
+  "callVariable8": "",
+  "callVariable9": "",
+  "callVariable10": ""
+}
+
+Response (503 Service Unavailable - Tidak Ada Agent READY):
+{
+  "available": false,
+  "reason": "no_ready_agent_in_team_Team_Outbound"
+}
+
+--------------------------------------------------------------------------------
+6. POST /agent-state
+   Fungsi: Mengubah status agent (dari Finesse, XMPP, atau Softphone).
+--------------------------------------------------------------------------------
+Request:
+curl -X POST "https://jabberc.collab-bap-int.org/cticonnacd/acd/acd/agent-state" \
+-H "Content-Type: application/json" \
+-d '{
+  "agentId": "4032",
+  "extension": "4032",
+  "state": "TALKING",
+  "sessionId": "RM_livekit_001",
+  "dialogId": "dialog-001"
+}'
+
+Response (200 OK):
+{
+  "success": true,
+  "agentId": "4032",
+  "state": "TALKING",
+  "sessionId": "RM_livekit_001"
+}
+
+Response (400 Bad Request - Parameter Kurang):
+{
+  "error": "agentId wajib diisi"
+}
+
+--------------------------------------------------------------------------------
+7. POST /release-agent
+   Fungsi: Mengakhiri sesi panggilan dan mengembalikan agent ke READY.
+--------------------------------------------------------------------------------
+Request:
+curl -X POST "https://jabberc.collab-bap-int.org/cticonnacd/acd/acd/release-agent" \
+-H "Content-Type: application/json" \
+-d '{
+  "sessionId": "RM_livekit_001",
+  "reason": "call_ended_by_agent"
+}'
+
+Response (200 OK):
+{
+  "success": true,
+  "sessionId": "RM_livekit_001",
+  "agentId": "4032",
+  "reason": "call_ended_by_agent"
+}
+
+Response (404 Not Found - Jika Session Sudah Dihapus):
+{
+  "error": "session_not_found",
+  "sessionId": "RM_livekit_001"
+}
+
+--------------------------------------------------------------------------------
+8. POST /debug/set-agent
+   Fungsi: Mengubah status agent secara manual (untuk testing/debugging).
+--------------------------------------------------------------------------------
+Request:
+curl -X POST "https://jabberc.collab-bap-int.org/cticonnacd/acd/acd/debug/set-agent" \
+-H "Content-Type: application/json" \
+-d '{
+  "agentId": "4032",
+  "extension": "4032",
+  "state": "OUT_OF_SERVICE"
+}'
+
+Response (200 OK):
+{
+  "success": true,
+  "agentId": "4032",
+  "extension": "4032",
+  "state": "OUT_OF_SERVICE",
+  "idleSeconds": 0
+}
+
+--------------------------------------------------------------------------------
+9. POST /debug/reset
+   Fungsi: Menghapus semua agent dan session dari registry (untuk testing).
+--------------------------------------------------------------------------------
+Request:
+curl -X POST "https://jabberc.collab-bap-int.org/cticonnacd/acd/acd/debug/reset"
+
+Response (200 OK):
+{
+  "success": true
+}
+
+--------------------------------------------------------------------------------
+10. GET /debug/online-agents
+    Fungsi: Melihat mapping connId ke username di SignalR (debug).
+--------------------------------------------------------------------------------
+Request:
+curl -X GET "https://jabberc.collab-bap-int.org/cticonnacd/acd/acd/debug/online-agents"
+
+Response (200 OK):
+{
+  "connToUserCount": 1,
+  "sessionsConnCount": 1,
+  "connToUser": [
+    { "connId": "abc-123", "username": "4032" }
+  ],
+  "sessionsConn": [
+    { "connId": "abc-123", "agentId": "4032" }
+  ]
+}
+
+================================================================================
+CATATAN UMUM
+================================================================================
+1. Semua endpoint mengembalikan response dalam format JSON.
+2. Gunakan flag curl -k jika sertifikat SSL bersifat internal (self-signed).
+3. Endpoint /next-agent dan /release-agent dipanggil oleh LiveKit/Asterisk.
+4. Endpoint /agent-state dipanggil oleh Finesse/XMPP Manager atau Softphone.
+5. Endpoint /debug/* hanya untuk keperluan testing (production: nonaktifkan).
+6. State yang valid: READY, NOT_READY, TALKING, RESERVED, WRAP_UP, LOGOUT, 
+   OUT_OF_SERVICE.
+================================================================================

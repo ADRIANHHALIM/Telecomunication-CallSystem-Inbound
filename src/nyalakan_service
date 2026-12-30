@@ -1,0 +1,49 @@
+cd /opt/livekit-DN/telp_experimental/src
+./start_tmux.sh
+
+🎮 Navigasi tmux (PENTING)
+Selalu diawali Ctrl+B, lepas, lalu tekan tombol berikutnya.
+
+Tombol	Fungsi
+Ctrl+B lalu 0	Window webhook (log receiver)
+Ctrl+B lalu 1	Window worker (log LiveKit) ⭐
+Ctrl+B lalu 2	Window redis (PSUBSCRIBE, event real-time)
+Ctrl+B lalu 3	Window log (JSONL webhook)
+Ctrl+B lalu n	Window berikutnya
+Ctrl+B lalu p	Window sebelumnya
+Ctrl+B lalu w	Daftar window (pilih dengan panah, Enter)
+Ctrl+B lalu [	Scroll mode (panah untuk scroll, q keluar)
+Ctrl+B lalu D	Detach (keluar, service tetap jalan)
+Ctrl+B lalu ?	Bantuan tmux
+
+Reattach (kembali ke tmux)
+tmux attach -t livekit
+
+Kalau lupa nama session:
+
+tmux ls
+# output: livekit: 4 windows (created ...)
+
+
+Cek status dari luar tmux
+
+cd /opt/livekit-DN/telp_experimental/src
+./start_tmux.sh status
+
+Output:
+
+Session 'livekit' aktif:
+0: webhook* (1 panes)
+1: worker- (1 panes)
+2: redis (1 panes)
+3: log (1 panes)
+
+Redis:
+PONG
+Webhook:
+{"status":"ok","redis_connected":true,...}
+
+Stop semua service
+
+cd /opt/livekit-DN/telp_experimental/src
+./start_tmux.sh stop

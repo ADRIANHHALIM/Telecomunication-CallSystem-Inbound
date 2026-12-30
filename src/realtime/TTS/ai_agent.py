@@ -1,0 +1,239 @@
+import asyncio
+from pathlib import Path
+from typing import Optional
+
+from config.settings import (
+    OLLAMA_BASE_URL,
+    OLLAMA_MODEL,
+    OLLAMA_TIMEOUT,
+    PIPER_LENGTH_SCALE,
+    PROMPTS_DIR,
+)
+from observability.logging import get_logger
+from realtime.TTS.piper_tts import PiperTTS
+from realtime.TTS.chatterbox_tts import ChatterboxTTS
+
+logger = get_logger(__name__)
+
+DEFAULT_PROMPT_FILE = PROMPTS_DIR / "default.txt"
+
+DEFAULT_SYSTEM_PROMPT = (
+    "Kamu adalah asisten customer service bank yang ramah, profesional, "
+    "dan membantu. Jawab pertanyaan nasabah dengan singkat, jelas, dan "
+    "mudah dipahami. Gunakan Bahasa Indonesia. Jangan memberikan informasi "
+    "palsu atau menebak-nebak. Jika tidak tahu, katakan dengan sopan bahwa "
+    "kamu akan menghubungkan ke petugas. Jawab dengan sangat singkat."
+)
+
+
+def _read_prompt_file(file_path: Path) -> Optional[str]:
+    try:
+        if not file_path.exists():
+            return None
+        prompt = file_path.read_text(encoding="utf-8").strip()
+        if prompt:
+            return prompt
+        logger.warning("Prompt file empty: %s", file_path)
+    except Exception as e:
+        logger.warning("Failed to read prompt file %s | error=%s", file_path, str(e))
+    return None
+
+
+def load_system_prompt(caller_extension: Optional[str] = None) -> str:
+    if caller_extension:
+        ext_file = PROMPTS_DIR / f"{caller_extension}.txt"
+        prompt = _read_prompt_file(ext_file)
+        if prompt:
+            logger.info(
+                "System prompt loaded for extension=%s | file=%s | len=%d",
+                caller_extension, ext_file.name, len(prompt),
+            )
+            return prompt
+        logger.info(
+            "No custom prompt for extension=%s - falling back to default",
+            caller_extension,
+        )
+
+    prompt = _read_prompt_file(DEFAULT_PROMPT_FILE)
+    if prompt:
+        logger.info(
+            "System prompt loaded from default | file=%s | len=%d",
+            DEFAULT_PROMPT_FILE.name, len(prompt),
+        )
+        return prompt
+
+    logger.warning("No prompt file found - using hardcoded default prompt")
+    return DEFAULT_SYSTEM_PROMPT
+
+
+class AIAgent:
+    def __init__(
+        self,
+        tts_engine: str = "piper",
+        piper: Optional[PiperTTS] = None,
+        chatterbox: Optional[ChatterboxTTS] = None,
+        ollama_base_url: str = OLLAMA_BASE_URL,
+        ollama_model: str = OLLAMA_MODEL,
+        caller_extension: Optional[str] = None,
+        length_scale: float = PIPER_LENGTH_SCALE,
+    ):
+        engine = (tts_engine or "piper").lower()
+        if engine not in ("piper", "chatterbox"):
+            logger.warning("Unknown tts_engine=%s - falling back to 'piper'", engine)
+            engine = "piper"
+        self._tts_engine = engine
+
+        if engine == "chatterbox":
+            self._tts = chatterbox or ChatterboxTTS()
+        else:
+            self._tts = piper or PiperTTS(length_scale=length_scale)
+
+        self._ollama_base_url = ollama_base_url.rstrip("/")
+        self._ollama_model = ollama_model
+        self._caller_extension = caller_extension
+        self._system_prompt = load_system_prompt(caller_extension)
+        self._enabled = True
+        self._conversation_history: list[dict] = [
+            {"role": "system", "content": self._system_prompt},
+        ]
+
+        logger.info(
+            "AIAgent initialized | ollama=%s | model=%s | tts_engine=%s",
+            self._ollama_base_url, self._ollama_model, self._tts_engine,
+        )
+
+    @property
+    def enabled(self) -> bool:
+        return self._enabled
+
+    @property
+    def tts_engine(self) -> str:
+        return self._tts_engine
+
+    def disable(self):
+        if self._enabled:
+            self._enabled = False
+            logger.info("AIAgent disabled - pindah ke agent human")
+
+    def enable(self):
+        if not self._enabled:
+            self._enabled = True
+            logger.info("AIAgent enabled")
+
+    async def close(self):
+        close_fn = getattr(self._tts, "close", None)
+        if close_fn is not None:
+            try:
+                result = close_fn()
+                if asyncio.iscoroutine(result):
+                    await result
+            except Exception:
+                logger.exception("Failed to close TTS engine")
+
+    async def _synthesize(self, text: str) -> bytes:
+        if self._tts_engine == "chatterbox":
+            return await self._tts.synthesize_async(text)
+        return await asyncio.to_thread(self._tts.synthesize, text)
+
+    async def ask(self, question: str) -> Optional[str]:
+        if not self._enabled:
+            logger.debug("AIAgent disabled - ignoring question")
+            return None
+
+        question = question.strip()
+        if not question:
+            return None
+
+        try:
+            import httpx
+        except ImportError:
+            logger.error("httpx is required for Ollama API. pip install httpx")
+            return None
+
+        self._conversation_history.append({"role": "user", "content": question})
+
+        url = f"{self._ollama_base_url}/api/chat"
+        payload = {
+            "model": self._ollama_model,
+            "stream": False,
+            "messages": self._conversation_history,
+        }
+
+        try:
+            async with httpx.AsyncClient(timeout=OLLAMA_TIMEOUT) as client:
+                resp = await client.post(url, json=payload)
+                resp.raise_for_status()
+                data = resp.json()
+
+            answer = data.get("message", {}).get("content", "").strip()
+            if answer:
+                self._conversation_history.append(
+                    {"role": "assistant", "content": answer}
+                )
+                logger.info(
+                    "LLM answered | q_len=%d | a_len=%d | history=%d",
+                    len(question), len(answer), len(self._conversation_history),
+                )
+                return answer
+
+            logger.warning("LLM returned empty answer")
+            return None
+
+        except Exception:
+            logger.exception("Failed to get answer from LLM")
+            return None
+
+    async def ask_and_speak(self, question: str) -> Optional[tuple[str, bytes]]:
+        answer = await self.ask(question)
+        if not answer:
+            return None
+
+        logger.info("AI AGENT ANSWER | question=%r | answer=%r", question, answer)
+        try:
+            wav_bytes = await self._synthesize(answer)
+            return answer, wav_bytes
+        except Exception:
+            logger.exception(
+                "Failed to synthesize LLM answer with engine=%s",
+                self._tts_engine,
+            )
+            return None
+
+    async def ask_and_stream(self, question: str):
+        answer = await self.ask(question)
+        if not answer:
+            return
+
+        logger.info(
+            "AI AGENT ANSWER (stream) | question=%r | answer=%r", question, answer,
+        )
+
+        if self._tts_engine != "chatterbox":
+            try:
+                wav_bytes = await asyncio.to_thread(self._tts.synthesize, answer)
+                yield answer, wav_bytes
+            except Exception:
+                logger.exception("Failed to synthesize (batch fallback)")
+            return
+
+        try:
+            async for pcm_chunk in self._tts.synthesize_stream_pcm(answer):
+                if pcm_chunk:
+                    yield answer, pcm_chunk
+        except Exception:
+            logger.exception("Failed to stream TTS chunks")
+
+    async def speak_text(self, text: str) -> Optional[bytes]:
+        if not text or not text.strip():
+            logger.warning("speak_text called with empty text")
+            return None
+        try:
+            wav_bytes = await self._synthesize(text)
+            logger.info("AI AGENT SPEAK (direct) | text=%r", text)
+            return wav_bytes
+        except Exception:
+            logger.exception(
+                "Failed to synthesize direct text with engine=%s",
+                self._tts_engine,
+            )
+            return None
