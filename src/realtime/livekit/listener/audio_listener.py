@@ -101,8 +101,8 @@ class AudioListener:
 
         audio_stream = rtc.AudioStream(
             track=track,
-            sample_rate=AUDIO_INPUT_SAMPLE_RATE,
-            num_channels=AUDIO_INPUT_CHANNELS,
+            sample_rate=VAD_SAMPLE_RATE,
+            num_channels=VAD_CHANNELS,
         )
 
         try:

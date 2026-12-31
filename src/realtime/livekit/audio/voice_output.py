@@ -166,6 +166,12 @@ class VoiceOutput:
                 pass
             self._play_task = None
 
+        if hasattr(self._source, "clear_queue"):
+            try:
+                self._source.clear_queue()
+            except Exception:
+                logger.debug("Failed to clear AudioSource queue on interrupt")
+
     async def play_pcm_stream(
         self,
         pcm_iterator,

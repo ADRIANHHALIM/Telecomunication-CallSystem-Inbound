@@ -191,6 +191,18 @@ class CallOrchestrator:
         agent_ready_info: dict | None = None
         webhook_timeout_event = asyncio.Event()
         webhook_started_at: float = 0.0
+        customer_disconnected_event = asyncio.Event()
+
+        def _on_participant_disconnected(p) -> None:
+            if getattr(p, "identity", None) == participant.identity:
+                logger.info(
+                    "Customer participant disconnected | identity=%s | room=%s",
+                    participant.identity, ctx.room.name,
+                )
+                customer_disconnected_event.set()
+
+        if hasattr(ctx.room, "on"):
+            ctx.room.on("participant_disconnected", _on_participant_disconnected)
 
         conversation_messages: list[dict] = []
 
@@ -221,14 +233,18 @@ class CallOrchestrator:
                 )
 
                 deadline = time.monotonic() + POLLING_TIMEOUT_SECONDS
-                async for msg in pubsub.listen():
-                    if not webhook_active:
-                        return
-
+                while webhook_active and not customer_disconnected_event.is_set():
                     if time.monotonic() > deadline:
                         logger.warning("Webhook timeout | channel=%s", channel)
                         webhook_timeout_event.set()
                         return
+
+                    msg = await pubsub.get_message(
+                        ignore_subscribe_messages=True,
+                        timeout=1.0,
+                    )
+                    if not msg:
+                        continue
 
                     if msg.get("type") != "message":
                         continue
@@ -452,12 +468,12 @@ class CallOrchestrator:
             return True
 
         try:
-            while True:
+            while not customer_disconnected_event.is_set():
                 if webhook_active and agent_ready_event.is_set():
                     await _stop_webhook()
                     info = agent_ready_info
                     agent_ready_info = None
-                    if info:
+                    if info and not customer_disconnected_event.is_set():
                         try:
                             await output.interrupt()
                         except Exception:
@@ -469,15 +485,16 @@ class CallOrchestrator:
                         )
                         transfer_triggered = True
                         ok = await _do_transfer(info)
-                        if not ok:
-                            transfer_triggered = False
+                        if ok:
+                            break
+                        transfer_triggered = False
                         continue
 
                 if webhook_active and webhook_timeout_event.is_set():
                     await _stop_webhook()
                     transfer_triggered = False
                     logger.warning("Webhook timeout reached; informing customer")
-                    if ai_agent.enabled:
+                    if ai_agent.enabled and not customer_disconnected_event.is_set():
                         try:
                             wav = await ai_agent.speak_text(
                                 "Mohon maaf Bapak, agent kami masih sibuk. "
@@ -490,12 +507,8 @@ class CallOrchestrator:
                             logger.exception("Failed to play timeout message")
                     continue
 
-                # transcription = await listener.get_transcription()
-                # logger.info("CUSTOMER TRANSCRIPTION: %s", transcription)
-
-                                # Tunggu salah satu dari: transkripsi baru, webhook assigned,
-                # atau webhook timeout. Ini supaya webhook `assigned` bisa
-                # diproses SEGERA tanpa menunggu transkripsi berikutnya.
+                # Tunggu salah satu dari: transkripsi baru, webhook assigned,
+                # webhook timeout, atau nasabah disconnect.
                 transcript_task = asyncio.create_task(
                     listener.get_transcription()
                 )
@@ -503,20 +516,31 @@ class CallOrchestrator:
                 timeout_task = asyncio.create_task(
                     webhook_timeout_event.wait()
                 )
+                disconnect_task = asyncio.create_task(
+                    customer_disconnected_event.wait()
+                )
 
                 done, _ = await asyncio.wait(
-                    {transcript_task, ready_task, timeout_task},
+                    {transcript_task, ready_task, timeout_task, disconnect_task},
                     return_when=asyncio.FIRST_COMPLETED,
                 )
 
                 # Batalkan task yang belum selesai
-                for t in (transcript_task, ready_task, timeout_task):
+                for t in (transcript_task, ready_task, timeout_task, disconnect_task):
                     if t not in done and not t.done():
                         t.cancel()
                         try:
                             await t
                         except asyncio.CancelledError:
                             pass
+
+                # Prioritas 0: nasabah hangup → keluar bersih
+                if disconnect_task in done or customer_disconnected_event.is_set():
+                    logger.info(
+                        "Customer hung up in main loop; ending call cleanly | room=%s",
+                        ctx.room.name,
+                    )
+                    break
 
                 # Prioritas 1: webhook assigned → transfer segera
                 if ready_task in done and agent_ready_event.is_set():
@@ -621,8 +645,9 @@ class CallOrchestrator:
                         continue
 
                     ok = await _do_transfer(agent_info)
-                    if not ok:
-                        transfer_triggered = False
+                    if ok:
+                        break
+                    transfer_triggered = False
                     continue
 
                 if ai_agent.enabled:
@@ -646,17 +671,37 @@ class CallOrchestrator:
                         barge_in_task = asyncio.create_task(
                             listener.speech_started_event.wait()
                         )
-                        # Task ketiga: tunggu webhook `assigned` diterima.
-                        # Jika webhook aktif dan agent siap saat AI sedang
-                        # bicara, interrupt AI untuk transfer segera.
                         agent_ready_task = asyncio.create_task(
                             agent_ready_event.wait()
                         )
+                        play_disconnect_task = asyncio.create_task(
+                            customer_disconnected_event.wait()
+                        )
 
                         done, _ = await asyncio.wait(
-                            {play_task, barge_in_task, agent_ready_task},
+                            {
+                                play_task,
+                                barge_in_task,
+                                agent_ready_task,
+                                play_disconnect_task,
+                            },
                             return_when=asyncio.FIRST_COMPLETED,
                         )
+
+                        for t in (barge_in_task, agent_ready_task, play_disconnect_task):
+                            if t not in done and not t.done():
+                                t.cancel()
+                                try:
+                                    await t
+                                except asyncio.CancelledError:
+                                    pass
+
+                        if play_disconnect_task in done or customer_disconnected_event.is_set():
+                            logger.info(
+                                "Customer disconnected during AI speech; stopping playback"
+                            )
+                            await output.interrupt()
+                            break
 
                         if agent_ready_task in done:
                             logger.info(
@@ -664,15 +709,6 @@ class CallOrchestrator:
                                 "interrupting AI to transfer immediately"
                             )
                             await output.interrupt()
-                            # Batalkan barge-in task
-                            barge_in_task.cancel()
-                            try:
-                                await barge_in_task
-                            except asyncio.CancelledError:
-                                pass
-                            # Biarkan play_task selesai sendiri (interrupt
-                            # akan memotong playback). Lanjut ke iterasi
-                            # berikutnya untuk transfer.
                             continue
 
                         if barge_in_task in done:
@@ -681,30 +717,20 @@ class CallOrchestrator:
                                 "stream so customer speech can be processed"
                             )
                             await output.interrupt()
-                            # Batalkan agent_ready_task
-                            agent_ready_task.cancel()
-                            try:
-                                await agent_ready_task
-                            except asyncio.CancelledError:
-                                pass
-                        else:
-                            # Play selesai normal
-                            barge_in_task.cancel()
-                            try:
-                                await barge_in_task
-                            except asyncio.CancelledError:
-                                pass
-                            agent_ready_task.cancel()
-                            try:
-                                await agent_ready_task
-                            except asyncio.CancelledError:
-                                pass
                     except Exception:
                         logger.exception("Streaming playback failed")
 
         except asyncio.CancelledError:
             logger.info("Transcription loop cancelled")
         finally:
+            if hasattr(ctx.room, "off"):
+                try:
+                    ctx.room.off(
+                        "participant_disconnected",
+                        _on_participant_disconnected,
+                    )
+                except Exception:
+                    pass
             await _stop_webhook()
             listener.stop()
             listen_task.cancel()
@@ -825,10 +851,29 @@ class CallOrchestrator:
                     await transfer_handler.hangup_customer(customer_identity)
                     return
 
-        await asyncio.gather(
-            asyncio.create_task(_monitor_customer()),
-            asyncio.create_task(_monitor_agent()),
-            asyncio.create_task(_monitor_customer_disconnect()),
-            asyncio.create_task(_monitor_agent_disconnect()),
-            return_exceptions=True,
-        )
+        monitor_cust_task = asyncio.create_task(_monitor_customer())
+        monitor_agent_task = asyncio.create_task(_monitor_agent())
+        cust_disc_task = asyncio.create_task(_monitor_customer_disconnect())
+        agent_disc_task = asyncio.create_task(_monitor_agent_disconnect())
+
+        try:
+            await asyncio.wait(
+                {cust_disc_task, agent_disc_task},
+                return_when=asyncio.FIRST_COMPLETED,
+            )
+        finally:
+            for t in (
+                monitor_cust_task,
+                monitor_agent_task,
+                cust_disc_task,
+                agent_disc_task,
+            ):
+                if not t.done():
+                    t.cancel()
+            await asyncio.gather(
+                monitor_cust_task,
+                monitor_agent_task,
+                cust_disc_task,
+                agent_disc_task,
+                return_exceptions=True,
+            )

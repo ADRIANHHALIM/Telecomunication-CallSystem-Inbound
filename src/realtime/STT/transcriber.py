@@ -5,6 +5,7 @@ from faster_whisper import WhisperModel
 from livekit.agents import vad
 
 from config.settings import (
+    VAD_ACTIVATION_THRESHOLD,
     WHISPER_BEAM_SIZE,
     WHISPER_COMPUTE_TYPE,
     WHISPER_DEVICE,
@@ -84,11 +85,21 @@ class AudioTranscriber:
             logger.exception("Whisper transcription failed")
 
     def _transcribe_sync(self, audio_float) -> str:
+        kwargs = {
+            "language": self._whisper_language,
+            "beam_size": WHISPER_BEAM_SIZE,
+            "vad_filter": WHISPER_VAD_FILTER,
+            "condition_on_previous_text": False,
+            "no_speech_threshold": 0.6,
+        }
+        if WHISPER_VAD_FILTER:
+            kwargs["vad_parameters"] = {
+                "threshold": VAD_ACTIVATION_THRESHOLD,
+                "min_speech_duration_ms": 150,
+            }
         with _WHISPER_INFER_LOCK:
             segments, info = self._whisper.transcribe(
                 audio_float,
-                language=self._whisper_language,
-                beam_size=WHISPER_BEAM_SIZE,
-                vad_filter=WHISPER_VAD_FILTER,
+                **kwargs,
             )
             return "".join(seg.text for seg in segments).strip()
