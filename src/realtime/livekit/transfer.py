@@ -1,6 +1,7 @@
 """SIP transfer handler untuk LiveKit."""
 
 import asyncio
+import time
 from typing import Optional
 
 from livekit.agents import JobContext
@@ -10,6 +11,7 @@ from config.settings import (
     SIP_CUCM_IP,
     SIP_DEFAULT_EXTENSION,
     SIP_DIALTONE,
+    SIP_TRANSFER_RING_TIMEOUT,
     SIP_TRUNK_ID,
 )
 from observability.logging import get_logger
@@ -90,34 +92,123 @@ class SIPTransferHandler:
                 "sip_participant_info": None,
             }
 
-    async def transfer_to_agent_with_monitoring(self) -> dict:
-        result = await self.transfer_to_agent()
+    async def _remove_participant_only(self, identity: str) -> None:
+        room = self.ctx.room
+        ctx_api = getattr(self.ctx, "api", None)
+        if ctx_api is None:
+            return
+        for method_name in ("RemoveParticipant", "remove_participant"):
+            fn = getattr(ctx_api, method_name, None)
+            if fn is not None:
+                try:
+                    await fn(room=room.name, identity=identity)
+                    logger.info(
+                        "Removed unanswered agent participant | identity=%s",
+                        identity,
+                    )
+                    return
+                except Exception as exc:
+                    logger.warning(
+                        "%s failed | identity=%s | error=%s",
+                        method_name, identity, exc,
+                    )
 
-        if result["success"]:
-            try:
-                await asyncio.sleep(1)
+    async def transfer_to_agent_with_monitoring(
+        self,
+        ring_timeout: float = SIP_TRANSFER_RING_TIMEOUT,
+    ) -> dict:
+        result = await self.transfer_to_agent()
+        if not result["success"]:
+            return result
+
+        target_id = result["participant_identity"]
+        deadline = time.monotonic() + max(2.0, ring_timeout)
+        appear_deadline = time.monotonic() + 2.5
+        seen_in_room = False
+        first_seen_at = 0.0
+
+        try:
+            while time.monotonic() < deadline:
                 agent_participant = None
                 for p in self.ctx.room.remote_participants.values():
-                    if p.identity == result["participant_identity"]:
+                    if p.identity == target_id:
                         agent_participant = p
                         break
-                if agent_participant:
+
+                if agent_participant is None:
+                    if seen_in_room:
+                        logger.warning(
+                            "Agent disconnected before answering | identity=%s",
+                            target_id,
+                        )
+                        result["success"] = False
+                        result["confirmed"] = False
+                        result["message"] = "Agent disconnected before answering"
+                        return result
+                    if time.monotonic() >= appear_deadline:
+                        logger.warning(
+                            "Agent participant not found in room after transfer | identity=%s",
+                            target_id,
+                        )
+                        result["success"] = False
+                        result["confirmed"] = False
+                        result["message"] = "Agent participant did not join room"
+                        return result
+                    await asyncio.sleep(0.25)
+                    continue
+
+                if not seen_in_room:
+                    seen_in_room = True
+                    first_seen_at = time.monotonic()
+
+                attrs = getattr(agent_participant, "attributes", None) or {}
+                call_status = str(attrs.get("sip.callStatus") or "").strip().lower()
+
+                if call_status == "active":
                     logger.info(
-                        "Agent participant confirmed in room | identity=%s | state=%s",
-                        agent_participant.identity, agent_participant.state,
+                        "Agent answered and active in room | identity=%s | callStatus=%s",
+                        agent_participant.identity, call_status,
                     )
                     result["confirmed"] = True
-                else:
-                    logger.warning(
-                        "Agent participant not found in room after transfer | identity=%s",
-                        result["participant_identity"],
-                    )
-                    result["confirmed"] = False
-            except Exception as e:
-                logger.warning("Error checking agent presence: %s", e)
-                result["confirmed"] = False
+                    result["call_status"] = call_status
+                    return result
 
-        return result
+                if call_status in ("hangup", "disconnected", "failed"):
+                    logger.warning(
+                        "Agent call ended before active | identity=%s | callStatus=%s",
+                        agent_participant.identity, call_status,
+                    )
+                    result["success"] = False
+                    result["confirmed"] = False
+                    result["call_status"] = call_status
+                    result["message"] = f"Agent SIP status: {call_status}"
+                    return result
+
+                if not call_status and (time.monotonic() - first_seen_at) >= 1.5:
+                    logger.info(
+                        "Agent participant confirmed in room (no sip.callStatus attr) | identity=%s",
+                        agent_participant.identity,
+                    )
+                    result["confirmed"] = True
+                    return result
+
+                await asyncio.sleep(0.25)
+
+            logger.warning(
+                "Agent ring timeout reached (%.1fs) without answer | identity=%s",
+                ring_timeout, target_id,
+            )
+            await self._remove_participant_only(target_id)
+            result["success"] = False
+            result["confirmed"] = False
+            result["message"] = f"Agent did not answer within {ring_timeout:.0f}s"
+            return result
+        except Exception as e:
+            logger.warning("Error monitoring agent transfer: %s", e)
+            result["success"] = False
+            result["confirmed"] = False
+            result["message"] = f"Transfer monitor error: {e}"
+            return result
 
     async def transfer_via_refer(self, transfer_to: str) -> dict:
         logger.warning(

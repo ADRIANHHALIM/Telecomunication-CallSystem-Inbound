@@ -1,4 +1,5 @@
 import asyncio
+import re
 import time
 
 import httpx
@@ -90,11 +91,31 @@ class CallOrchestrator:
         conversation_logger.set_transfer_requested(False)
         ai_agent.enable()
 
+    @staticmethod
+    def _compile_transfer_patterns(keywords: list[str]) -> list[re.Pattern]:
+        patterns = []
+        for kw in keywords:
+            kw_clean = (kw or "").strip()
+            if kw_clean:
+                patterns.append(
+                    re.compile(r"\b" + re.escape(kw_clean) + r"\b", re.IGNORECASE)
+                )
+        return patterns
+
+    @staticmethod
+    def _matches_transfer_keyword(
+        text: str, patterns: list[re.Pattern]
+    ) -> bool:
+        if not text:
+            return False
+        return any(p.search(text) for p in patterns)
+
     async def handle_call(self, ctx: JobContext):
         logger.info("Handling call | room=%s", ctx.room.name)
 
         transfer_keywords = load_transfer_keywords()
-        logger.info("Transfer keywords loaded | count=%d", len(transfer_keywords))
+        transfer_patterns = self._compile_transfer_patterns(transfer_keywords)
+        logger.info("Transfer keywords loaded | count=%d", len(transfer_patterns))
 
         self._ignored_phrases = set(load_ignored_speech_phrases())
         logger.info(
@@ -150,6 +171,7 @@ class CallOrchestrator:
             tts_engine=TTS_ENGINE,
             caller_extension=caller.phone_number,
             length_scale=PIPER_LENGTH_SCALE,
+            policy=policy,
         )
 
         # Warm-up Chatterbox: kirim request TTS kosong (fire-and-forget)
@@ -580,10 +602,8 @@ class CallOrchestrator:
                 webhook_notifier.send_customer(transcription)
                 _append_message("nasabah", transcription)
 
-                text_lower = transcription.lower()
-
-                if not transfer_triggered and any(
-                    keyword in text_lower for keyword in transfer_keywords
+                if not transfer_triggered and self._matches_transfer_keyword(
+                    transcription, transfer_patterns
                 ):
                     logger.info("Transfer keyword detected: %s", transcription)
                     transfer_triggered = True
@@ -654,15 +674,32 @@ class CallOrchestrator:
                     listener.speech_started_event.clear()
 
                     async def _pcm_from_ai():
+                        got_any = False
                         async for _answer, pcm_chunk in ai_agent.ask_and_stream(
                             transcription
                         ):
+                            got_any = True
                             if not _pcm_from_ai.logged:
                                 conversation_logger.log_ai(_answer)
                                 webhook_notifier.send_ai(_answer)
                                 _append_message("agent", _answer)
                                 _pcm_from_ai.logged = True
                             yield pcm_chunk
+                        if not got_any:
+                            fallback = (
+                                "Mohon maaf, bisa diulangi kembali pertanyaannya?"
+                            )
+                            logger.warning(
+                                "AI returned no audio; playing fallback response"
+                            )
+                            try:
+                                async for chunk in ai_agent._tts.synthesize_stream_pcm(
+                                    fallback
+                                ):
+                                    if chunk:
+                                        yield chunk
+                            except Exception:
+                                logger.debug("Fallback TTS failed (ignored)")
 
                     _pcm_from_ai.logged = False
 

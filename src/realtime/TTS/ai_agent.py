@@ -1,9 +1,11 @@
 import asyncio
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Optional
 
 from config.settings import (
     OLLAMA_BASE_URL,
+    OLLAMA_MAX_HISTORY_MESSAGES,
     OLLAMA_MODEL,
     OLLAMA_NUM_PREDICT,
     OLLAMA_THINK,
@@ -68,6 +70,48 @@ def load_system_prompt(caller_extension: Optional[str] = None) -> str:
     return DEFAULT_SYSTEM_PROMPT
 
 
+_WIB_TZ = timezone(timedelta(hours=7))
+
+
+def format_wib_time_context(now: Optional[datetime] = None) -> str:
+    dt = (now or datetime.now(_WIB_TZ)).astimezone(_WIB_TZ)
+    hour = dt.hour
+    if 4 <= hour < 11:
+        period = "pagi"
+    elif 11 <= hour < 15:
+        period = "siang"
+    elif 15 <= hour < 18:
+        period = "sore"
+    else:
+        period = "malam"
+    return (
+        f"WAKTU SAAT INI\n"
+        f"Sekarang pukul {dt.strftime('%H:%M')} WIB ({period}). "
+        f"Jika perlu menyapa dan nasabah belum menyebutkan sapaan waktu, "
+        f"gunakan \"Selamat {period}\"."
+    )
+
+
+def format_policy_context(policy: Optional[dict]) -> str:
+    if not policy:
+        return ""
+    field_labels = [
+        ("NamaNasabah", "Nama Nasabah"),
+        ("NomorPolis", "Nomor Polis"),
+        ("JenisAsuransi", "Jenis Asuransi"),
+        ("Premi", "Premi"),
+        ("TanggalMulaiPolis", "Tanggal Mulai Polis"),
+    ]
+    lines = []
+    for key, label in field_labels:
+        val = policy.get(key)
+        if val is not None and str(val).strip():
+            lines.append(f"- {label}: {str(val).strip()}")
+    if not lines:
+        return ""
+    return "DATA PELANGGAN\n" + "\n".join(lines)
+
+
 class AIAgent:
     def __init__(
         self,
@@ -78,6 +122,7 @@ class AIAgent:
         ollama_model: str = OLLAMA_MODEL,
         caller_extension: Optional[str] = None,
         length_scale: float = PIPER_LENGTH_SCALE,
+        policy: Optional[dict] = None,
     ):
         engine = (tts_engine or "piper").lower()
         if engine not in ("piper", "chatterbox"):
@@ -93,7 +138,12 @@ class AIAgent:
         self._ollama_base_url = ollama_base_url.rstrip("/")
         self._ollama_model = ollama_model
         self._caller_extension = caller_extension
-        self._system_prompt = load_system_prompt(caller_extension)
+        base_prompt = load_system_prompt(caller_extension)
+        sections = [base_prompt, format_wib_time_context()]
+        policy_block = format_policy_context(policy)
+        if policy_block:
+            sections.append(policy_block)
+        self._system_prompt = "\n\n".join(sections)
         self._enabled = True
         self._http_client = None
         self._conversation_history: list[dict] = [
@@ -101,8 +151,11 @@ class AIAgent:
         ]
 
         logger.info(
-            "AIAgent initialized | ollama=%s | model=%s | tts_engine=%s",
-            self._ollama_base_url, self._ollama_model, self._tts_engine,
+            "AIAgent initialized | ollama=%s | model=%s | tts_engine=%s | has_policy=%s",
+            self._ollama_base_url,
+            self._ollama_model,
+            self._tts_engine,
+            bool(policy_block),
         )
 
     @property
@@ -162,6 +215,21 @@ class AIAgent:
             return await self._tts.synthesize_async(text)
         return await asyncio.to_thread(self._tts.synthesize, text)
 
+    def _trim_history(self) -> None:
+        max_msgs = max(2, OLLAMA_MAX_HISTORY_MESSAGES)
+        if len(self._conversation_history) > 1 + max_msgs:
+            self._conversation_history = (
+                [self._conversation_history[0]]
+                + self._conversation_history[-max_msgs:]
+            )
+
+    def _rollback_pending_user(self, user_entry: dict) -> None:
+        if (
+            len(self._conversation_history) > 1
+            and self._conversation_history[-1] is user_entry
+        ):
+            self._conversation_history.pop()
+
     async def ask(self, question: str) -> Optional[str]:
         if not self._enabled:
             logger.debug("AIAgent disabled - ignoring question")
@@ -172,12 +240,14 @@ class AIAgent:
             return None
 
         try:
-            import httpx
+            import httpx  # noqa: F401
         except ImportError:
             logger.error("httpx is required for Ollama API. pip install httpx")
             return None
 
-        self._conversation_history.append({"role": "user", "content": question})
+        user_entry = {"role": "user", "content": question}
+        self._conversation_history.append(user_entry)
+        self._trim_history()
 
         url = f"{self._ollama_base_url}/api/chat"
         payload = {
@@ -201,6 +271,7 @@ class AIAgent:
                 self._conversation_history.append(
                     {"role": "assistant", "content": answer}
                 )
+                self._trim_history()
                 logger.info(
                     "LLM answered | q_len=%d | a_len=%d | history=%d",
                     len(question), len(answer), len(self._conversation_history),
@@ -208,9 +279,14 @@ class AIAgent:
                 return answer
 
             logger.warning("LLM returned empty answer")
+            self._rollback_pending_user(user_entry)
             return None
 
+        except asyncio.CancelledError:
+            self._rollback_pending_user(user_entry)
+            raise
         except Exception:
+            self._rollback_pending_user(user_entry)
             logger.exception("Failed to get answer from LLM")
             return None
 

@@ -103,6 +103,7 @@ SIP_TRUNK_ID = _str("SIP_TRUNK_ID", "ST_BoWTpndaWTSR")
 SIP_CUCM_IP = _str("SIP_CUCM_IP", "172.28.70.130")
 SIP_DEFAULT_EXTENSION = _str("SIP_DEFAULT_EXTENSION", "1010")
 SIP_DIALTONE = _bool("SIP_DIALTONE", False)
+SIP_TRANSFER_RING_TIMEOUT = _float("SIP_TRANSFER_RING_TIMEOUT", 25.0)
 
 # ============================================================
 # OLLAMA (LLM)
@@ -112,6 +113,7 @@ OLLAMA_MODEL = _str("OLLAMA_MODEL", "gemma4:e4b")
 OLLAMA_TIMEOUT = _float("OLLAMA_TIMEOUT", 60.0)
 OLLAMA_THINK = _bool("OLLAMA_THINK", False)
 OLLAMA_NUM_PREDICT = _int("OLLAMA_NUM_PREDICT", 120)
+OLLAMA_MAX_HISTORY_MESSAGES = _int("OLLAMA_MAX_HISTORY_MESSAGES", 12)
 
 # ============================================================
 # TTS
