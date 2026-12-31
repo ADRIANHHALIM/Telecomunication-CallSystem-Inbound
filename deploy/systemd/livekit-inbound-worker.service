@@ -1,0 +1,17 @@
+[Unit]
+Description=LiveKit Inbound AI Voice Worker (CT 5526)
+After=network-online.target redis-server.service livekit.service livekit-sip.service
+Wants=network-online.target redis-server.service
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/livekit-DN/telp_experimental/src
+ExecStart=/opt/livekit-DN/telp_experimental/venv/bin/python main.py start
+Restart=always
+RestartSec=3
+StandardOutput=journal
+StandardError=journal
+Environment=PYTHONUNBUFFERED=1
+
+[Install]
+WantedBy=multi-user.target

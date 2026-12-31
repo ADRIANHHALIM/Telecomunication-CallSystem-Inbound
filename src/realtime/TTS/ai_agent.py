@@ -1,4 +1,7 @@
 import asyncio
+import json
+import re
+import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Optional
@@ -8,6 +11,7 @@ from config.settings import (
     OLLAMA_MAX_HISTORY_MESSAGES,
     OLLAMA_MODEL,
     OLLAMA_NUM_PREDICT,
+    OLLAMA_STREAM,
     OLLAMA_THINK,
     OLLAMA_TIMEOUT,
     PIPER_LENGTH_SCALE,
@@ -110,6 +114,34 @@ def format_policy_context(policy: Optional[dict]) -> str:
     if not lines:
         return ""
     return "DATA PELANGGAN\n" + "\n".join(lines)
+
+
+_SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?])\s+|\n+")
+_ABBREV_ENDINGS = ("no.", "rp.", "bpk.", "sdr.", "pt.", "cv.", "jl.", "dr.")
+
+
+def extract_complete_sentences(buf: str, min_chars: int = 12) -> tuple[list[str], str]:
+    """Split completed sentences out of a streaming token buffer."""
+    parts = _SENTENCE_SPLIT_RE.split(buf)
+    if len(parts) <= 1:
+        return [], buf
+
+    complete: list[str] = []
+    carry = ""
+    for piece in parts[:-1]:
+        candidate = (carry + " " + piece).strip() if carry else piece.strip()
+        if not candidate:
+            continue
+        low = candidate.lower()
+        if len(candidate) < min_chars or any(low.endswith(ab) for ab in _ABBREV_ENDINGS):
+            carry = candidate
+        else:
+            complete.append(candidate)
+            carry = ""
+
+    tail = parts[-1]
+    remainder = (carry + " " + tail).strip() if carry else tail
+    return complete, remainder
 
 
 class AIAgent:
@@ -306,7 +338,146 @@ class AIAgent:
             )
             return None
 
+    async def ask_stream_sentences(self, question: str):
+        """Stream LLM tokens from Ollama and yield complete sentences ASAP."""
+        if not self._enabled:
+            logger.debug("AIAgent disabled - ignoring question")
+            return
+
+        question = question.strip()
+        if not question:
+            return
+
+        user_entry = {"role": "user", "content": question}
+        self._conversation_history.append(user_entry)
+        self._trim_history()
+
+        url = f"{self._ollama_base_url}/api/chat"
+        payload = {
+            "model": self._ollama_model,
+            "stream": True,
+            "think": OLLAMA_THINK,
+            "messages": self._conversation_history,
+            "options": {
+                "num_predict": OLLAMA_NUM_PREDICT,
+            },
+        }
+
+        t_start = time.perf_counter()
+        first_sentence_ms: Optional[float] = None
+        buf = ""
+        full_parts: list[str] = []
+
+        try:
+            client = await self._get_http_client()
+            async with client.stream("POST", url, json=payload) as resp:
+                resp.raise_for_status()
+                async for line in resp.aiter_lines():
+                    if not line:
+                        continue
+                    try:
+                        chunk = json.loads(line)
+                    except json.JSONDecodeError:
+                        continue
+                    token = chunk.get("message", {}).get("content", "")
+                    if token:
+                        buf += token
+                        sentences, buf = extract_complete_sentences(buf)
+                        for s in sentences:
+                            if first_sentence_ms is None:
+                                first_sentence_ms = (time.perf_counter() - t_start) * 1000.0
+                            full_parts.append(s)
+                            yield s
+                    if chunk.get("done"):
+                        break
+
+            tail = buf.strip()
+            if tail:
+                if first_sentence_ms is None:
+                    first_sentence_ms = (time.perf_counter() - t_start) * 1000.0
+                full_parts.append(tail)
+                yield tail
+
+            full_answer = " ".join(full_parts).strip()
+            if full_answer:
+                self._conversation_history.append(
+                    {"role": "assistant", "content": full_answer}
+                )
+                self._trim_history()
+                total_ms = (time.perf_counter() - t_start) * 1000.0
+                logger.info(
+                    "LLM streamed | q_len=%d | a_len=%d | sentences=%d | "
+                    "first_sentence_ms=%.0f | total_ms=%.0f | history=%d",
+                    len(question),
+                    len(full_answer),
+                    len(full_parts),
+                    first_sentence_ms or total_ms,
+                    total_ms,
+                    len(self._conversation_history),
+                )
+            else:
+                logger.warning("LLM stream returned empty answer")
+                self._rollback_pending_user(user_entry)
+        except asyncio.CancelledError:
+            full_answer = " ".join(full_parts).strip()
+            if full_answer:
+                self._conversation_history.append(
+                    {"role": "assistant", "content": full_answer}
+                )
+                self._trim_history()
+            else:
+                self._rollback_pending_user(user_entry)
+            raise
+        except Exception:
+            self._rollback_pending_user(user_entry)
+            logger.exception("Failed to stream answer from LLM")
+
     async def ask_and_stream(self, question: str):
+        t_turn = time.perf_counter()
+        if OLLAMA_STREAM and self._tts_engine == "chatterbox":
+            sentence_q: asyncio.Queue[Optional[str]] = asyncio.Queue()
+
+            async def _produce():
+                try:
+                    async for sent in self.ask_stream_sentences(question):
+                        await sentence_q.put(sent)
+                finally:
+                    await sentence_q.put(None)
+
+            producer = asyncio.create_task(_produce())
+            first_audio_logged = False
+            try:
+                while True:
+                    sent = await sentence_q.get()
+                    if sent is None:
+                        break
+                    logger.info(
+                        "AI AGENT ANSWER (stream sentence) | sentence=%r", sent
+                    )
+                    t_tts = time.perf_counter()
+                    try:
+                        async for pcm_chunk in self._tts.synthesize_stream_pcm(sent):
+                            if pcm_chunk:
+                                if not first_audio_logged:
+                                    first_audio_logged = True
+                                    tts_ttfa_ms = (time.perf_counter() - t_tts) * 1000.0
+                                    total_ttfa_ms = (time.perf_counter() - t_turn) * 1000.0
+                                    logger.info(
+                                        "Turn latency | tts_ttfa_ms=%.0f | total_ttfa_ms=%.0f",
+                                        tts_ttfa_ms, total_ttfa_ms,
+                                    )
+                                yield sent, pcm_chunk
+                    except Exception:
+                        logger.exception("Failed to stream TTS sentence")
+            finally:
+                if not producer.done():
+                    producer.cancel()
+                try:
+                    await producer
+                except asyncio.CancelledError:
+                    pass
+            return
+
         answer = await self.ask(question)
         if not answer:
             return
@@ -323,9 +494,19 @@ class AIAgent:
                 logger.exception("Failed to synthesize (batch fallback)")
             return
 
+        t_tts = time.perf_counter()
+        first_audio_logged = False
         try:
             async for pcm_chunk in self._tts.synthesize_stream_pcm(answer):
                 if pcm_chunk:
+                    if not first_audio_logged:
+                        first_audio_logged = True
+                        tts_ttfa_ms = (time.perf_counter() - t_tts) * 1000.0
+                        total_ttfa_ms = (time.perf_counter() - t_turn) * 1000.0
+                        logger.info(
+                            "Turn latency | tts_ttfa_ms=%.0f | total_ttfa_ms=%.0f",
+                            tts_ttfa_ms, total_ttfa_ms,
+                        )
                     yield answer, pcm_chunk
         except Exception:
             logger.exception("Failed to stream TTS chunks")

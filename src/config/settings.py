@@ -114,6 +114,7 @@ OLLAMA_TIMEOUT = _float("OLLAMA_TIMEOUT", 60.0)
 OLLAMA_THINK = _bool("OLLAMA_THINK", False)
 OLLAMA_NUM_PREDICT = _int("OLLAMA_NUM_PREDICT", 120)
 OLLAMA_MAX_HISTORY_MESSAGES = _int("OLLAMA_MAX_HISTORY_MESSAGES", 12)
+OLLAMA_STREAM = _bool("OLLAMA_STREAM", True)
 
 # ============================================================
 # TTS

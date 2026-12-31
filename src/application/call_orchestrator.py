@@ -675,16 +675,25 @@ class CallOrchestrator:
 
                     async def _pcm_from_ai():
                         got_any = False
-                        async for _answer, pcm_chunk in ai_agent.ask_and_stream(
-                            transcription
-                        ):
-                            got_any = True
-                            if not _pcm_from_ai.logged:
-                                conversation_logger.log_ai(_answer)
-                                webhook_notifier.send_ai(_answer)
-                                _append_message("agent", _answer)
-                                _pcm_from_ai.logged = True
-                            yield pcm_chunk
+                        spoken_sentences: list[str] = []
+                        try:
+                            async for _answer, pcm_chunk in ai_agent.ask_and_stream(
+                                transcription
+                            ):
+                                got_any = True
+                                if _answer and (
+                                    not spoken_sentences
+                                    or spoken_sentences[-1] != _answer
+                                ):
+                                    spoken_sentences.append(_answer)
+                                yield pcm_chunk
+                        finally:
+                            if spoken_sentences:
+                                full_answer = " ".join(spoken_sentences).strip()
+                                if full_answer:
+                                    conversation_logger.log_ai(full_answer)
+                                    webhook_notifier.send_ai(full_answer)
+                                    _append_message("agent", full_answer)
                         if not got_any:
                             fallback = (
                                 "Mohon maaf, bisa diulangi kembali pertanyaannya?"
@@ -700,8 +709,6 @@ class CallOrchestrator:
                                         yield chunk
                             except Exception:
                                 logger.debug("Fallback TTS failed (ignored)")
-
-                    _pcm_from_ai.logged = False
 
                     try:
                         play_task = await output.play_pcm_stream(_pcm_from_ai())

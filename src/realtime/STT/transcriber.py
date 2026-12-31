@@ -1,5 +1,6 @@
 import asyncio
 import threading
+import time
 
 from faster_whisper import WhisperModel
 from livekit.agents import vad
@@ -75,12 +76,14 @@ class AudioTranscriber:
             return
 
         try:
+            t0 = time.perf_counter()
             text = await asyncio.to_thread(self._transcribe_sync, audio_float)
+            stt_ms = (time.perf_counter() - t0) * 1000.0
             if text:
                 await self._transcriptions.put(text)
-                logger.info("Transcribed | text=%s", text)
+                logger.info("Transcribed | stt_ms=%.0f | text=%s", stt_ms, text)
             else:
-                logger.debug("No speech recognized in segment")
+                logger.debug("No speech recognized in segment | stt_ms=%.0f", stt_ms)
         except Exception:
             logger.exception("Whisper transcription failed")
 

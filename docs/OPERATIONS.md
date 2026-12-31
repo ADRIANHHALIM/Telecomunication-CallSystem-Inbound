@@ -137,3 +137,31 @@ sysctl net.ipv4.conf.all.accept_redirects net.ipv4.conf.eth0.accept_redirects
 ```
 
 If `10.10.10.2` issues ICMP redirects on the `10.10.10.0/24` LAN, verify whether host routes or firewall rules drop redirected flows before blaming application timeouts.
+
+---
+
+## 5. Automated Tests & Optional `systemd` Migration
+
+### Run Offline Unit Test Suite
+
+```bash
+cd /opt/livekit-DN/telp_experimental
+./venv/bin/python -m unittest discover -s tests -v
+```
+
+### Optional Migration from `tmux` to `systemd`
+
+Production `systemd` unit templates are provided in `deploy/systemd/`:
+- `deploy/systemd/livekit-inbound-worker.service`
+- `deploy/systemd/livekit-inbound-webhook.service`
+
+To switch from `start_tmux.sh` to `systemd`:
+
+```bash
+cd /opt/livekit-DN/telp_experimental/src && ./start_tmux.sh stop
+cp /opt/livekit-DN/telp_experimental/deploy/systemd/*.service /etc/systemd/system/
+systemctl daemon-reload
+systemctl enable --now livekit-inbound-webhook.service livekit-inbound-worker.service
+journalctl -u livekit-inbound-worker -u livekit-inbound-webhook -f
+```
+

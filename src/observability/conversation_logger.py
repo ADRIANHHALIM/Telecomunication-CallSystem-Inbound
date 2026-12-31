@@ -1,6 +1,8 @@
 import json
+import os
 import threading
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -13,6 +15,11 @@ SPEAKER_NASABAH = "nasabah"
 SPEAKER_AGENT = "agent"
 SPEAKER_AGENT_ID = 1
 SPEAKER_NASABAH_ID = 0
+
+_LOG_WRITER_EXECUTOR = ThreadPoolExecutor(
+    max_workers=1,
+    thread_name_prefix="conv-logger",
+)
 
 
 class ConversationLogger:
@@ -35,6 +42,8 @@ class ConversationLogger:
 
         self._conversation: list[dict] = []
         self._lock = threading.Lock()
+        self._write_lock = threading.Lock()
+        self._last_future = None
         self._file_path: Path | None = None
         self._started_at = datetime.now(timezone.utc)
 
@@ -60,14 +69,25 @@ class ConversationLogger:
         self._human_agent_identity = identity
         self._persist()
 
+    def _atomic_write_json(self, target: Path, payload: dict) -> None:
+        with self._write_lock:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            tmp_path = target.with_suffix(f".{threading.get_ident()}.tmp")
+            tmp_path.write_text(
+                json.dumps(payload, ensure_ascii=False, indent=2),
+                encoding="utf-8",
+            )
+            os.replace(tmp_path, target)
+
     def save(self, file_path: Path | None = None) -> Path:
+        if self._last_future is not None:
+            try:
+                self._last_future.result(timeout=2.0)
+            except Exception:
+                pass
         target = file_path or self._build_default_path()
-        target.parent.mkdir(parents=True, exist_ok=True)
         payload = self.to_dict()
-        target.write_text(
-            json.dumps(payload, ensure_ascii=False, indent=2),
-            encoding="utf-8",
-        )
+        self._atomic_write_json(target, payload)
         logger.info(
             "Conversation saved | file=%s | messages=%d",
             target, len(payload["conversation"]),
@@ -102,20 +122,23 @@ class ConversationLogger:
         self._persist()
 
     def _persist(self) -> None:
+        target = self._build_default_path()
+        payload = self.to_dict()
+
+        def _write() -> None:
+            try:
+                self._atomic_write_json(target, payload)
+                logger.info(
+                    "Conversation persisted | file=%s | messages=%d",
+                    target, len(payload["conversation"]),
+                )
+            except Exception:
+                logger.exception("Failed to persist conversation JSON")
+
         try:
-            target = self._build_default_path()
-            target.parent.mkdir(parents=True, exist_ok=True)
-            payload = self.to_dict()
-            target.write_text(
-                json.dumps(payload, ensure_ascii=False, indent=2),
-                encoding="utf-8",
-            )
-            logger.info(
-                "Conversation persisted | file=%s | messages=%d",
-                target, len(payload["conversation"]),
-            )
+            self._last_future = _LOG_WRITER_EXECUTOR.submit(_write)
         except Exception:
-            logger.exception("Failed to persist conversation JSON")
+            _write()
 
     def _build_default_path(self) -> Path:
         if self._file_path is None:
