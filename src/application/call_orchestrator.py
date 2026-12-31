@@ -30,6 +30,10 @@ from config.settings import (
 from observability.conversation_logger import ConversationLogger
 from observability.logging import get_logger
 from observability.webhook_notifier import WebhookNotifier
+from realtime.analysis.caller_extractor import (
+    CallerIdentityExtractor,
+    merge_policy_with_identity,
+)
 from realtime.analysis.sentiment_analyzer import SentimentAnalyzer
 from realtime.TTS.ai_agent import AIAgent
 from realtime.livekit.audio.voice_output import VoiceOutput
@@ -187,6 +191,7 @@ class CallOrchestrator:
         asyncio.create_task(_warmup_tts())
 
         sentiment_analyzer = SentimentAnalyzer()
+        caller_extractor = CallerIdentityExtractor()
 
         acd_client = httpx.AsyncClient(
             timeout=ACD_TIMEOUT,
@@ -609,11 +614,30 @@ class CallOrchestrator:
                     transfer_triggered = True
                     conversation_logger.set_transfer_requested(True)
 
+                    extracted_identity = await caller_extractor.extract(
+                        conversation_messages
+                    )
+                    effective_policy = merge_policy_with_identity(
+                        policy, extracted_identity
+                    )
+                    if any(extracted_identity.values()):
+                        conversation_logger.set_extracted_identity(
+                            extracted_identity
+                        )
+                    logger.info(
+                        "Reconciled caller identity for ACD | nama=%s | "
+                        "nomor_pelanggan=%s | email=%s | ringkasan=%s",
+                        effective_policy.get("NamaNasabah") or "-",
+                        effective_policy.get("NomorPolis") or "-",
+                        effective_policy.get("Email") or "-",
+                        extracted_identity.get("ringkasan") or "-",
+                    )
+
                     agent_info = await request_next_agent(
                         room_name=ctx.room.name,
                         caller_identity=caller.identity,
                         caller_phone=caller.phone_number,
-                        policy=policy,
+                        policy=effective_policy,
                         client=acd_client,
                     )
 
@@ -795,6 +819,10 @@ class CallOrchestrator:
                 await sentiment_analyzer.close()
             except Exception:
                 logger.exception("Failed to close SentimentAnalyzer")
+            try:
+                await caller_extractor.aclose()
+            except Exception:
+                logger.exception("Failed to close CallerIdentityExtractor")
             try:
                 await acd_client.aclose()
             except Exception:

@@ -13,6 +13,7 @@ from config.settings import (
     DB_TDS_VERSION,
     DB_TIMEOUT,
     DB_USER,
+    POLICY_LOOKUP_SKIP_EXTENSIONS,
 )
 from observability.logging import get_logger
 
@@ -69,17 +70,32 @@ def _lookup_sync(phone: str) -> dict[str, Any] | None:
         return None
 
 
-async def lookup_policy_by_phone(phone: str) -> dict[str, Any] | None:
-    if not phone:
+async def lookup_policy_by_phone(
+    phone: str,
+    skip_extensions: set[str] | frozenset[str] | None = None,
+) -> dict[str, Any] | None:
+    clean_phone = (phone or "").strip()
+    if not clean_phone:
         return None
-    data = await asyncio.to_thread(_lookup_sync, phone)
+    effective_skip = (
+        POLICY_LOOKUP_SKIP_EXTENSIONS
+        if skip_extensions is None
+        else skip_extensions
+    )
+    if clean_phone in effective_skip:
+        logger.info(
+            "Skipping DataPolis lookup for shared/test extension | phone=%s",
+            clean_phone,
+        )
+        return None
+    data = await asyncio.to_thread(_lookup_sync, clean_phone)
     if data:
         logger.info(
             "Policy found | phone=%s | nomorPolis=%s | nama=%s",
-            phone,
+            clean_phone,
             data.get("NomorPolis"),
             data.get("NamaNasabah"),
         )
     else:
-        logger.warning("Policy not found | phone=%s", phone)
+        logger.warning("Policy not found | phone=%s", clean_phone)
     return data

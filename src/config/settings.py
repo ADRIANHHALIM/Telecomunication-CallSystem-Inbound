@@ -76,6 +76,17 @@ DB_PASSWORD = _str("DB_PASSWORD", "")
 DB_DRIVER = _str("DB_DRIVER", "FreeTDS")
 DB_TDS_VERSION = _str("DB_TDS_VERSION", "7.0")
 DB_TIMEOUT = _int("DB_TIMEOUT", 5)
+POLICY_LOOKUP_SKIP_EXTENSIONS = frozenset(
+    ext.strip()
+    for ext in _str("POLICY_LOOKUP_SKIP_EXTENSIONS", "").split(",")
+    if ext.strip()
+)
+
+# ============================================================
+# CALLER IDENTITY EXTRACTION (pre-transfer ACD reconciliation)
+# ============================================================
+CALLER_EXTRACT_ENABLED = _bool("CALLER_EXTRACT_ENABLED", True)
+CALLER_EXTRACT_TIMEOUT = _float("CALLER_EXTRACT_TIMEOUT", 2.5)
 
 # ============================================================
 # ACD (Cisco)

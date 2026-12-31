@@ -39,6 +39,7 @@ class ConversationLogger:
         self._human_agent_identity = ""
         self._transfer_requested = False
         self._transfer_in_progress = False
+        self._extracted_identity: dict[str, str] = {}
 
         self._conversation: list[dict] = []
         self._lock = threading.Lock()
@@ -68,6 +69,13 @@ class ConversationLogger:
         self._human_agent_active = True
         self._human_agent_identity = identity
         self._persist()
+
+    def set_extracted_identity(self, identity: dict | None) -> None:
+        if isinstance(identity, dict):
+            self._extracted_identity = {
+                str(k): str(v) for k, v in identity.items() if v is not None
+            }
+            self._persist()
 
     def _atomic_write_json(self, target: Path, payload: dict) -> None:
         with self._write_lock:
@@ -104,6 +112,7 @@ class ConversationLogger:
                 "transfer_requested": self._transfer_requested,
                 "transfer_in_progress": self._transfer_in_progress,
                 "transfer_extension": self._transfer_extension,
+                "extracted_identity": dict(self._extracted_identity),
                 "conversation": list(self._conversation),
             }
 
