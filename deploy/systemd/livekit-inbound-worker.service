@@ -1,14 +1,14 @@
 [Unit]
 Description=LiveKit Inbound AI Voice Worker (CT 5526)
-After=network-online.target redis-server.service livekit.service livekit-sip.service
-Wants=network-online.target redis-server.service
+After=network-online.target redis-server.service livekit.service livekit-sip.service livekit-inbound-webhook.service
+Wants=network-online.target redis-server.service livekit.service
 
 [Service]
 Type=simple
 WorkingDirectory=/opt/livekit-DN/telp_experimental/src
 ExecStart=/opt/livekit-DN/telp_experimental/venv/bin/python main.py start
 Restart=always
-RestartSec=3
+RestartSec=5
 StandardOutput=journal
 StandardError=journal
 Environment=PYTHONUNBUFFERED=1
