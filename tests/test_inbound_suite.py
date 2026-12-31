@@ -9,6 +9,8 @@ import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+from unittest import mock
+
 import httpx
 
 SRC_DIR = Path(__file__).resolve().parents[1] / "src"
@@ -26,8 +28,14 @@ from realtime.TTS.ai_agent import (  # noqa: E402
     format_policy_context,
     format_wib_time_context,
 )
+from realtime.analysis.caller_extractor import (  # noqa: E402
+    CallerIdentityExtractor,
+    extract_identity_regex,
+    merge_policy_with_identity,
+)
 from realtime.livekit.audio.voice_output import VoiceOutput  # noqa: E402
 from realtime.livekit.transfer import SIPTransferHandler  # noqa: E402
+from telephony.sip import policy_lookup  # noqa: E402
 from telephony.sip.agent_allocator import (  # noqa: E402
     notify_agent_state,
     request_next_agent,
@@ -355,10 +363,126 @@ class TestAudioAndLogger(unittest.IsolatedAsyncioTestCase):
             )
             clog.log_customer("Halo")
             clog.log_ai("Selamat siang")
+            clog.set_extracted_identity({"nama": "Oscar", "nomor_pelanggan": "232256"})
             saved = clog.save()
             data = json.loads(saved.read_text(encoding="utf-8"))
             self.assertEqual(len(data["conversation"]), 2)
+            self.assertEqual(data["extracted_identity"]["nama"], "Oscar")
             self.assertEqual(list(Path(tmp).glob("*.tmp")), [])
+
+
+class TestCallerIdentityAndPolicyOverride(unittest.IsolatedAsyncioTestCase):
+    async def test_regex_and_llm_override_static_policy_in_acd_payload(self):
+        messages = [
+            {"speaker": "nasabah", "text": "Halo saya Felix mau komplain tagihan."},
+            {"speaker": "agent", "text": "Boleh sebutkan nama lengkap dan nomor pelanggan?"},
+            {"speaker": "nasabah", "text": "Nama saya Oscar, nomor pelanggannya 232256."},
+            {"speaker": "nasabah", "text": "Tagihan 236.000 sudah dibayar tapi belum update."},
+        ]
+
+        # Regex alone extracts latest name & customer number in <1ms
+        t0 = time.perf_counter()
+        rx = extract_identity_regex(messages)
+        self.assertLess((time.perf_counter() - t0) * 1000, 50.0)
+        self.assertEqual(rx["nama"], "Oscar")
+        self.assertEqual(rx["nomor_pelanggan"], "232256")
+
+        # Mocked Ollama refines summary & confirms identity
+        def ollama_handler(req):
+            return httpx.Response(
+                200,
+                json={
+                    "message": {
+                        "content": json.dumps(
+                            {
+                                "nama": "Oscar",
+                                "nomor_pelanggan": "232256",
+                                "email": "",
+                                "ringkasan": "Tagihan 236.000 sudah dibayar namun status belum diperbarui.",
+                            }
+                        )
+                    }
+                },
+            )
+
+        extractor = CallerIdentityExtractor(enabled=True, timeout=2.0)
+        async with httpx.AsyncClient(
+            transport=httpx.MockTransport(ollama_handler)
+        ) as ollama_client:
+            extracted = await extractor.extract(messages, client=ollama_client)
+
+        self.assertEqual(extracted["nama"], "Oscar")
+        self.assertEqual(extracted["nomor_pelanggan"], "232256")
+        self.assertIn("236.000", extracted["ringkasan"])
+
+        # Static DataPolis dummy row gets overridden before ACD next-agent POST
+        static_policy = {
+            "NomorTelepon": "1017",
+            "NomorPolis": "POL-2026-0001",
+            "NamaNasabah": "Budi Santoso",
+            "JenisAsuransi": "Asuransi Jiwa",
+        }
+        effective_policy = merge_policy_with_identity(static_policy, extracted)
+
+        captured_acd = []
+
+        def acd_handler(req):
+            captured_acd.append(json.loads(req.content.decode()))
+            return httpx.Response(
+                200, json={"available": True, "agentId": "4032", "extension": "4032"}
+            )
+
+        async with httpx.AsyncClient(
+            transport=httpx.MockTransport(acd_handler)
+        ) as acd_client:
+            await request_next_agent(
+                room_name="ava-call_1017_test",
+                caller_identity="sip_1017",
+                caller_phone="1017",
+                policy=effective_policy,
+                client=acd_client,
+            )
+
+        self.assertEqual(len(captured_acd), 1)
+        self.assertEqual(captured_acd[0]["callVariable2"], "232256")
+        self.assertEqual(captured_acd[0]["callVariable3"], "Oscar")
+
+    async def test_ollama_timeout_falls_back_to_regex_fast(self):
+        messages = [
+            {"speaker": "nasabah", "text": "Nama saya Oscar, nomor pelanggannya 232256."}
+        ]
+
+        class SlowClient:
+            async def post(self, *args, **kwargs):
+                await asyncio.sleep(5.0)
+
+        extractor = CallerIdentityExtractor(enabled=True, timeout=0.25)
+        t0 = time.perf_counter()
+        res = await extractor.extract(messages, client=SlowClient())
+        elapsed = time.perf_counter() - t0
+
+        self.assertLess(elapsed, 1.0)
+        self.assertEqual(res["nama"], "Oscar")
+        self.assertEqual(res["nomor_pelanggan"], "232256")
+
+    async def test_policy_lookup_skip_extensions(self):
+        with mock.patch.object(
+            policy_lookup,
+            "_lookup_sync",
+            return_value={"NomorPolis": "POL-EXT-1", "NamaNasabah": "External User"},
+        ) as mock_db:
+            skipped = await policy_lookup.lookup_policy_by_phone(
+                "1017", skip_extensions={"1017"}
+            )
+            self.assertIsNone(skipped)
+            mock_db.assert_not_called()
+
+            found = await policy_lookup.lookup_policy_by_phone(
+                "08123456789", skip_extensions={"1017"}
+            )
+            self.assertIsNotNone(found)
+            self.assertEqual(found["NomorPolis"], "POL-EXT-1")
+            mock_db.assert_called_once_with("08123456789")
 
 
 if __name__ == "__main__":
